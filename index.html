@@ -1,0 +1,256 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <title>CAN Bus Dashboard</title>
+
+  <!-- Bootstrap 5 -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    body { background:#f4f7fb; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; }
+    .card { border-radius:12px; box-shadow: 0 6px 18px rgba(20,30,60,0.06); }
+    .big-number { font-size: 2.6rem; font-weight:700; }
+    .small-muted { color:#6c757d; font-size:0.9rem; }
+    #alarms { height:220px; overflow:auto; background:#fff; border-radius:8px; padding:10px; }
+    .gauge-wrap { width:160px; height:160px; margin:auto; }
+    .control-row { gap:12px; align-items:center; }
+    .btn-control { min-width:160px; }
+    .timestamp { font-size:0.8rem; color:#888; }
+  </style>
+</head>
+<body>
+<div class="container-fluid p-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+      <h3 class="mb-0">CAN Bus Dashboard</h3>
+      <div class="small-muted">Realtime ECU telemetry (simulated). Shows DBC-decoded CAN signals, diagnostics and controls.</div>
+    </div>
+    <div class="text-end">
+      <small class="small-muted">Connection: <span id="connStatus">Connecting...</span></small>
+      <div id="connDot" style="width:12px;height:12px;border-radius:50%;display:inline-block;margin-left:8px;background:#f0ad4e;"></div>
+    </div>
+  </div>
+
+  <div class="row g-3">
+    <!-- Left: metrics and gauge -->
+    <div class="col-lg-4">
+      <div class="card p-3 mb-3">
+        <div class="d-flex justify-content-between">
+          <div>
+            <div class="small-muted">Speed</div>
+            <div class="big-number" id="speedVal">- <span class="small-muted">km/h</span></div>
+          </div>
+          <div class="gauge-wrap">
+            <canvas id="speedGauge"></canvas>
+          </div>
+        </div>
+        <hr/>
+        <div class="row text-center">
+          <div class="col">
+            <div class="small-muted">RPM</div>
+            <div class="h4" id="rpmVal">-</div>
+          </div>
+          <div class="col">
+            <div class="small-muted">Engine Temp</div>
+            <div class="h4" id="tempVal">- °C</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card p-3 mb-3">
+        <h6 class="mb-2">Controls</h6>
+        <div class="d-flex flex-column control-row">
+          <label class="small-muted mb-1">Target Speed: <b id="targetVal">80</b> km/h</label>
+          <input id="targetSlider" type="range" min="0" max="200" value="80" />
+          <div class="d-flex mt-2">
+            <button id="applyTarget" class="btn btn-primary btn-control me-2">Apply Target</button>
+            <button id="disturbBtn" class="btn btn-outline-danger btn-control">Inject Disturbance</button>
+          </div>
+          <div class="mt-2 small-muted">Apply target sends a command to simulator (requires server support).</div>
+        </div>
+      </div>
+
+      <div class="card p-3">
+        <h6 class="mb-2">Alarms & Diagnostics</h6>
+        <div id="alarms"></div>
+      </div>
+    </div>
+
+    <!-- Right: charts -->
+    <div class="col-lg-8">
+      <div class="card p-3 mb-3">
+        <h6>Realtime charts</h6>
+        <div class="row">
+          <div class="col-md-6">
+            <canvas id="chartSpeed"></canvas>
+          </div>
+          <div class="col-md-6">
+            <canvas id="chartRPM"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="card p-3">
+        <h6>Engine Temperature</h6>
+        <canvas id="chartTemp"></canvas>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ========== WebSocket setup ========== */
+const WS_URL = "ws://localhost:8765";
+let ws = null;
+let connected = false;
+
+// charts data buffers
+const MAX_POINTS = 200;
+let labels = [], speedData = [], rpmData = [], tempData = [];
+
+function addDataPoint(t, s, r, temp) {
+  if (labels.length >= MAX_POINTS) { labels.shift(); speedData.shift(); rpmData.shift(); tempData.shift(); }
+  labels.push(new Date(t).toLocaleTimeString());
+  speedData.push(s); rpmData.push(r); tempData.push(temp);
+  chartSpeed.update('none'); chartRPM.update('none'); chartTemp.update('none');
+}
+
+// UI elements
+const speedValEl = document.getElementById('speedVal');
+const rpmValEl = document.getElementById('rpmVal');
+const tempValEl = document.getElementById('tempVal');
+const connStatusEl = document.getElementById('connStatus');
+const connDot = document.getElementById('connDot');
+const alarmsEl = document.getElementById('alarms');
+const targetSlider = document.getElementById('targetSlider');
+const targetVal = document.getElementById('targetVal');
+const applyTargetBtn = document.getElementById('applyTarget');
+const disturbBtn = document.getElementById('disturbBtn');
+
+/* ========== Charts ========== */
+const ctxSpeed = document.getElementById('chartSpeed').getContext('2d');
+const ctxRPM   = document.getElementById('chartRPM').getContext('2d');
+const ctxTemp  = document.getElementById('chartTemp').getContext('2d');
+
+const chartSpeed = new Chart(ctxSpeed, {
+  type: 'line',
+  data: { labels, datasets: [{ label:'Speed (kph)', data: speedData, borderWidth:2, fill:false}] },
+  options: { animation:false, responsive:true, scales:{y:{beginAtZero:true}} }
+});
+const chartRPM = new Chart(ctxRPM, {
+  type: 'line',
+  data: { labels, datasets: [{ label:'RPM', data: rpmData, borderWidth:2, fill:false}] },
+  options: { animation:false, responsive:true, scales:{y:{beginAtZero:true}} }
+});
+const chartTemp = new Chart(ctxTemp, {
+  type: 'line',
+  data: { labels, datasets: [{ label:'Engine Temp (°C)', data: tempData, borderWidth:2, fill:false}] },
+  options: { animation:false, responsive:true, scales:{y:{beginAtZero:false}} }
+});
+
+/* ========= Speed gauge (doughnut) ========= */
+const gaugeCtx = document.getElementById('speedGauge').getContext('2d');
+let gauge = new Chart(gaugeCtx, {
+  type: 'doughnut',
+  data: { datasets: [{ data: [0, 100], backgroundColor: ['#0d6efd', '#e9ecef'], cutout: '75%' }]},
+  options: {
+    rotation: -90 * Math.PI/180,
+    circumference: 180 * Math.PI/180,
+    plugins: { legend: { display:false } },
+    responsive:true,
+    maintainAspectRatio:true
+  }
+});
+
+/* ========== helpers ========== */
+function setConnStatus(ok) {
+  connected = ok;
+  if (ok) {
+    connStatusEl.textContent = "Connected";
+    connDot.style.background = "#28a745";
+  } else {
+    connStatusEl.textContent = "Disconnected";
+    connDot.style.background = "#f0ad4e";
+  }
+}
+
+function addAlarm(text) {
+  const row = document.createElement('div');
+  row.style.borderBottom = '1px solid #eee';
+  row.style.padding = '6px 0';
+  row.innerHTML = `<div><b>${text}</b></div><div class="timestamp">${new Date().toLocaleTimeString()}</div>`;
+  alarmsEl.prepend(row);
+}
+
+/* ========== WS message processing ========== */
+function connectWS() {
+  ws = new WebSocket(WS_URL);
+  ws.onopen = () => { setConnStatus(true); console.log("WS open"); };
+  ws.onclose = () => { setConnStatus(false); console.log("WS close"); setTimeout(connectWS, 1500); };
+  ws.onerror = (e) => { console.error("WS error", e); };
+  ws.onmessage = (ev) => {
+    try {
+      const frame = JSON.parse(ev.data);
+      if (!frame || !frame.data) return;
+      const d = frame.data;
+
+      // cantools returns signal names exactly as DBC (like Speed_kph, RPM, EngineTemp)
+      const speed = Number(d.Speed_kph ?? d.speed_kph ?? 0);
+      const rpm   = Number(d.RPM ?? d.rpm ?? 0);
+      const temp  = Number(d.EngineTemp ?? d.engineTemp ?? d.engine_temp ?? 0);
+
+      // update UI
+      speedValEl.innerHTML = `${speed.toFixed(1)} <small class="small-muted">km/h</small>`;
+      rpmValEl.textContent = rpm;
+      tempValEl.textContent = `${temp.toFixed(1)} °C`;
+
+      // gauge dataset update
+      const maxSpeed = 200;
+      let val = Math.min(maxSpeed, Math.max(0, speed));
+      gauge.data.datasets[0].data = [val, maxSpeed - val];
+      gauge.update('none');
+
+      addDataPoint(frame.timestamp || Date.now(), speed, rpm, temp);
+
+      // simple alarms
+      if (d.Fault && Number(d.Fault) === 1) {
+        addAlarm("DTC: Fault active");
+      } else if (temp > 105) {
+        addAlarm(`Overtemp: ${temp}°C`);
+      }
+    } catch (err) {
+      console.error("WS message parse error", err);
+    }
+  };
+}
+connectWS();
+
+/* ========== UI interactions ========== */
+targetSlider.addEventListener('input', (e) => {
+  targetVal.textContent = e.target.value;
+});
+applyTargetBtn.addEventListener('click', () => {
+  const v = Number(targetSlider.value);
+  // send a command to server requesting target speed change. Server must support this JSON.
+  const cmd = { type: "SET_TARGET", target_kph: v };
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(cmd));
+  else addAlarm("Not connected: cannot apply target");
+});
+
+disturbBtn.addEventListener('click', () => {
+  // request the simulator to inject a disturbance (server must support)
+  const cmd = { type: "INJECT_DISTURBANCE", magnitude: 0.3 };
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(cmd));
+  else addAlarm("Not connected: cannot inject disturbance");
+});
+
+/* ========== init values ========== */
+targetVal.textContent = targetSlider.value;
+setConnStatus(false);
+</script>
+</body>
+</html>

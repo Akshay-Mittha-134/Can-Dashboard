@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+venv.bak/
+pip-log.txt
+pip-delete-this-directory.txt
+
+# VS Code
+.vscode/
+
+# macOS
+.DS_Store
+
+# Logs and runtime
+*.log
+*.pid
+
+# Python virtualenv
+.env
+.envrc
+
+# Node / web
+node_modules/
+
+# PyInstaller
+dist/
+build/
+
+# Local config / secrets
+*.env
+credentials.json
+
+# Database and large files
+*.db
+*.sqlite3
+
+# Jupyter
+.ipynb_checkpoints/
